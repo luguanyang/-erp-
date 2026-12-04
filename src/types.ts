@@ -117,6 +117,22 @@ export interface ProductItem {
   low: boolean
 }
 
+export interface ProductDuplicateMatch {
+  id: string
+  name: string
+  categoryKey: string
+  categoryName: string
+  spec: string
+  unit: string
+  status: 'active' | 'disabled'
+}
+
+export interface ProductDuplicateCheckResult {
+  duplicate: boolean
+  total: number
+  match: ProductDuplicateMatch | null
+}
+
 export interface ProductOption {
   id: string
   name: string
@@ -158,6 +174,11 @@ export interface StoreStockItem {
   subcategory: string
   unit: string
   stock: number
+  monthOrderedQty: number
+  /** 该门店该商品还没盘点过（未建账）：账面按本月下单累计显示。 */
+  notCountedYet: boolean
+  /** 盘点时使用的账面数（未建账 = 本月下单累计；已建账 = 上次实盘 + 之后下单）。 */
+  bookQty: number
   counted: number | null
   diff: number | null
   lastLogId: string
@@ -183,7 +204,15 @@ export interface StoreCountLogItem {
   stockAfter: number
   diff: number
   price: number
+  carryAmount: number
+  orderAmount: number
+  bookAmount: number
+  countedAmount: number
   amount: number
+  carryFromCountNo?: string
+  carryFromDate?: string
+  carryFromLogId?: string
+  orderStartDate?: string
   operator: string
   operatorAccount: string
   source: string
@@ -208,6 +237,14 @@ export interface StoreCountDocumentItem {
   countedQty: number
   diff: number
   price: number
+  carryAmount: number
+  carryFromCountNo?: string
+  carryFromDate?: string
+  carryFromLogId?: string
+  orderStartDate?: string
+  orderAmount: number
+  bookAmount: number
+  countedAmount: number
   amount: number
   remark: string
   operator: string
@@ -222,6 +259,10 @@ export interface StoreCountDocumentSummary {
   storeId: string
   storeName: string
   date: string
+  /** 盘点区间起始日（YYYY-MM-DD，门店盘点提交时写入）。 */
+  periodStart?: string
+  /** 盘点区间结束日（YYYY-MM-DD，等于 date）。 */
+  periodEnd?: string
   scopeType: 'all' | 'selected'
   includeZero: boolean
   onlyBusiness: boolean
@@ -229,6 +270,8 @@ export interface StoreCountDocumentSummary {
   itemCount: number
   totalBookQty: number
   totalCountedQty: number
+  totalBookAmount: number
+  totalCountedAmount: number
   totalDiff: number
   gainQty: number
   lossQty: number
@@ -241,11 +284,33 @@ export interface StoreCountDocumentSummary {
   updatedAt: string | Date
   voidedAt?: string | Date | null
   voidedBy?: string
+  /** 提交盘点的账号（盘点详情弹窗展示）。 */
+  operatorAccount?: string
 }
 
 export interface StoreCountDocumentDetail {
   document: StoreCountDocumentSummary
   items: StoreCountDocumentItem[]
+}
+
+/** 商品调价记录（product_price_logs）。 */
+export interface ProductPriceLogItem {
+  id: string
+  productId: string
+  productName: string
+  spec: string
+  categoryKey: string
+  subcategory: string
+  unit: string
+  oldPrice: number
+  newPrice: number
+  diff: number
+  /** 幅度百分比，正数=涨价；原价为 0 时为 null。 */
+  ratio: number | null
+  operator: string
+  operatorAccount: string
+  source: string
+  changedAt: string | Date | null
 }
 
 export interface StockCountLogItem {
@@ -380,6 +445,21 @@ export interface OrderItem {
   itemCount: number
   totalAmount: number
   remark: string
+  printed: boolean
+  printedAt?: string | Date | null
+  printedBy?: string
+  printedByAccount?: string
+  matchedItems?: OrderMatchedItem[]
+}
+
+export interface OrderMatchedItem {
+  productId: string
+  productName: string
+  spec: string
+  qty: number
+  unit: string
+  subtotal: number
+  remark: string
 }
 
 export interface OrderDetailLine {
@@ -390,6 +470,7 @@ export interface OrderDetailLine {
   qty: number
   subtotal: number
   unit: string
+  remark: string
 }
 
 export interface PrintLogLine {
@@ -425,8 +506,15 @@ export interface OrderReplaceItemResult {
   merged: boolean
 }
 
+export interface OrderItemRemarkUpdateResult {
+  orderNo: string
+  productId: string
+  remark: string
+}
+
 export interface OrderVoucherLine {
   id: string
+  productId: string
   productName: string
   spec: string
   unit: string
@@ -438,10 +526,12 @@ export interface OrderVoucherLine {
 
 export interface OrderVoucherGroup {
   orderNo: string
+  status: '已下单' | '已取消'
   storeName: string
   time: string
   itemCount: number
   operator: string
+  orderRemark: string
   logs: OrderVoucherLine[]
 }
 
@@ -605,12 +695,21 @@ export interface StatsSummary {
   totalAmount: number
   groups: Array<{
     categoryKey: string
+    categoryName?: string
     items: Array<{
       productId: string
       name: string
       spec: string
       qty: number
       unit: string
+      /** 期间金额合计（按下单时的价格快照累计）。 */
+      amount: number
+      /** 期间加权均价（= 金额 ÷ 份数）；期间未改价时等于实际单价。 */
+      price: number
+      /** 1–15 号这一段：件数 / 金额 / 加权均价（无销售时 qty=0、amount=0、price=null）。 */
+      early: { qty: number; amount: number; price: number | null }
+      /** 16 号–月末这一段，含义同上。 */
+      late: { qty: number; amount: number; price: number | null }
     }>
   }>
 }

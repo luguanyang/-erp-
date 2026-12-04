@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useState, type Key } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type Key,
+} from 'react'
 import {
   Button,
   Checkbox,
@@ -38,6 +45,10 @@ import type {
   StoreStockItem,
 } from '../types'
 import StoreCountVoucherPrint from '../components/StoreCountVoucherPrint'
+import {
+  buildStoreCountDetailExportRows,
+  buildStoreCountListExportRows,
+} from '../utils/storeCountExport'
 
 interface StockFilters {
   storeId: string
@@ -50,6 +61,8 @@ interface LogFilters {
   storeId: string
   keyword: string
   range: [Dayjs, Dayjs] | null
+  // 基准月份：日期快捷按钮按它计算，默认本月。
+  month: Dayjs
 }
 
 interface CorrectionForm {
@@ -66,11 +79,126 @@ interface DocumentFilters {
   status: string
   keyword: string
   range: [Dayjs, Dayjs] | null
+  // 基准月份：日期快捷按钮按它计算，默认本月。
+  month: Dayjs
 }
 
 function diffText(value: number | null) {
   if (value === null) return '-'
   return value > 0 ? `+${value}` : String(value)
+}
+
+function moneyText(value: number | null | undefined) {
+  return `¥${Number(value || 0).toFixed(2)}`
+}
+
+/** 数量展示：最多 3 位小数，避免浮点长尾（如 639.1000000000001）。 */
+function qtyText(value: number | null | undefined) {
+  const amount = Number(value || 0)
+  return String(Math.round(amount * 1000) / 1000)
+}
+
+function diffColor(value: number | null | undefined) {
+  const amount = Number(value || 0)
+  if (amount > 0) return 'var(--success)'
+  if (amount < 0) return 'var(--danger)'
+  return 'inherit'
+}
+
+function createCountRequestId() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  return `${Date.now()}-${Math.random().toString(36).slice(2)}`
+}
+
+/** 表尾合计单元格右对齐（antd 的 Summary.Cell 不支持 style，用内层 div 对齐）。 */
+const summaryRight: CSSProperties = { textAlign: 'right' }
+
+/** 区间正好是同一天时返回该天，否则返回 null（单日选择器只回显单日）。 */
+function singleDayOf(range: [Dayjs, Dayjs] | null) {
+  if (!range) return null
+  return range[0].isSame(range[1], 'day') ? range[0] : null
+}
+
+interface DateRangePreset {
+  key: string
+  label: string
+  range: [Dayjs, Dayjs]
+  // 「本月」需要连基准月份一起回到今天所在月，其余按钮沿用当前基准月份。
+  baseMonth?: Dayjs
+}
+
+// 门店习惯一个月盘两次（1–15 号、16 号–月末），快捷按钮跟着所选「基准月份」走。
+function buildMonthPresets(
+  month: Dayjs,
+  today: Dayjs = dayjs(),
+): DateRangePreset[] {
+  const monthStart = month.startOf('month')
+  const monthEnd = month.endOf('month')
+  return [
+    {
+      key: 'this-month',
+      label: '本月',
+      range: [today.startOf('month'), today.endOf('month')],
+      baseMonth: today,
+    },
+    {
+      key: 'first-half',
+      label: '1–15 号',
+      range: [monthStart, monthStart.date(15)],
+    },
+    {
+      key: 'second-half',
+      label: '16 号–月末',
+      range: [monthStart.date(16), monthEnd],
+    },
+  ]
+}
+
+function MonthDatePresets({
+  month,
+  value,
+  onPickMonth,
+  onPick,
+}: {
+  month: Dayjs
+  value: [Dayjs, Dayjs] | null
+  onPickMonth: (month: Dayjs) => void
+  onPick: (range: [Dayjs, Dayjs], baseMonth?: Dayjs) => void
+}) {
+  const presets = buildMonthPresets(month)
+  const activeKey = value
+    ? presets.find(
+        (preset) =>
+          preset.range[0].isSame(value[0], 'day') &&
+          preset.range[1].isSame(value[1], 'day'),
+      )?.key
+    : undefined
+  return (
+    <Space size={4} wrap>
+      <DatePicker
+        picker="month"
+        allowClear={false}
+        value={month}
+        format="YYYY年M月"
+        style={{ width: 130 }}
+        onChange={(next) => {
+          if (next) onPickMonth(next)
+        }}
+      />
+      {presets.map((preset) => (
+        <Button
+          key={preset.key}
+          size="small"
+          type={activeKey === preset.key ? 'primary' : 'default'}
+          onClick={() => onPick(preset.range, preset.baseMonth)}
+        >
+          {preset.label}
+        </Button>
+      ))}
+    </Space>
+  )
 }
 
 export default function StoreCount() {
@@ -99,6 +227,7 @@ export default function StoreCount() {
     storeId: '',
     keyword: '',
     range: null,
+    month: dayjs(),
   })
 
   const [correctionForm] = Form.useForm<CorrectionForm>()
@@ -123,6 +252,14 @@ export default function StoreCount() {
   const [batchIncludeZero, setBatchIncludeZero] = useState(true)
   const [batchOnlyBusiness, setBatchOnlyBusiness] = useState(false)
   const [batchSelectedKeys, setBatchSelectedKeys] = useState<Key[]>([])
+  const batchRequestIdRef = useRef('')
+  const batchInputsRef = useRef<Record<string, number | null>>({})
+  const stockRequestSeqRef = useRef(0)
+  const logRequestSeqRef = useRef(0)
+  const documentRequestSeqRef = useRef(0)
+  const resetBatchRequestId = () => {
+    batchRequestIdRef.current = createCountRequestId()
+  }
   const [docList, setDocList] = useState<StoreCountDocumentSummary[]>([])
   const [docLoading, setDocLoading] = useState(false)
   const [docPage, setDocPage] = useState(1)
@@ -133,10 +270,12 @@ export default function StoreCount() {
     status: '',
     keyword: '',
     range: null,
+    month: dayjs(),
   })
   const [docDetail, setDocDetail] = useState<StoreCountDocumentDetail | null>(null)
   const [docDetailLoading, setDocDetailLoading] = useState(false)
   const [docActionLoading, setDocActionLoading] = useState(false)
+  const [docExporting, setDocExporting] = useState(false)
   const [voucherOpen, setVoucherOpen] = useState(false)
   const [voucherDocument, setVoucherDocument] =
     useState<StoreCountDocumentDetail | null>(null)
@@ -161,6 +300,8 @@ export default function StoreCount() {
 
   const loadStock = useCallback(async () => {
     if (!stockFilters.storeId) return
+    const requestSeq = stockRequestSeqRef.current + 1
+    stockRequestSeqRef.current = requestSeq
     setStockLoading(true)
     try {
       const res = await api.storeStockList({
@@ -168,17 +309,21 @@ export default function StoreCount() {
         pageSize: stockPageSize,
         ...stockFilters,
       })
+      if (requestSeq !== stockRequestSeqRef.current) return
       setStockList(res.list)
       setStockTotal(res.total)
     } catch (err) {
+      if (requestSeq !== stockRequestSeqRef.current) return
       message.error(err instanceof Error ? err.message : '加载门店库存失败')
     } finally {
-      setStockLoading(false)
+      if (requestSeq === stockRequestSeqRef.current) setStockLoading(false)
     }
   }, [stockFilters, stockPage, stockPageSize])
 
   const loadLogs = useCallback(async () => {
     if (!logFilters.storeId) return
+    const requestSeq = logRequestSeqRef.current + 1
+    logRequestSeqRef.current = requestSeq
     setLogLoading(true)
     try {
       const res = await api.storeCountLogList({
@@ -193,16 +338,20 @@ export default function StoreCount() {
           ? logFilters.range[1].format('YYYY-MM-DD')
           : undefined,
       })
+      if (requestSeq !== logRequestSeqRef.current) return
       setLogList(res.list)
       setLogTotal(res.total)
     } catch (err) {
+      if (requestSeq !== logRequestSeqRef.current) return
       message.error(err instanceof Error ? err.message : '加载盘点记录失败')
     } finally {
-      setLogLoading(false)
+      if (requestSeq === logRequestSeqRef.current) setLogLoading(false)
     }
   }, [logFilters, logPage, logPageSize])
 
   const loadDocuments = useCallback(async () => {
+    const requestSeq = documentRequestSeqRef.current + 1
+    documentRequestSeqRef.current = requestSeq
     setDocLoading(true)
     try {
       const res = await api.storeCountDocumentList({
@@ -218,12 +367,14 @@ export default function StoreCount() {
           ? docFilters.range[1].format('YYYY-MM-DD')
           : undefined,
       })
+      if (requestSeq !== documentRequestSeqRef.current) return
       setDocList(res.list)
       setDocTotal(res.total)
     } catch (err) {
+      if (requestSeq !== documentRequestSeqRef.current) return
       message.error(err instanceof Error ? err.message : '加载盘点单失败')
     } finally {
-      setDocLoading(false)
+      if (requestSeq === documentRequestSeqRef.current) setDocLoading(false)
     }
   }, [docFilters, docPage, docPageSize])
 
@@ -294,15 +445,24 @@ export default function StoreCount() {
         } while (list.length < totalCount && nextPage <= 100)
         setBatchRows(
           list
-            .filter((item) => includeZero || Number(item.stock || 0) !== 0)
+            .filter((item) => includeZero || Number(item.bookQty || 0) !== 0)
             .filter(
               (item) =>
                 !onlyBusiness ||
                 !!item.lastLogId ||
-                Number(item.stock || 0) !== 0,
+                Number(item.bookQty || 0) !== 0,
             )
-            .map((item) => ({ ...item, countedInput: null })),
+            .map((item) => ({
+              ...item,
+              countedInput: Object.prototype.hasOwnProperty.call(
+                batchInputsRef.current,
+                item.productId,
+              )
+                ? batchInputsRef.current[item.productId]
+                : null,
+            })),
         )
+        setBatchSelectedKeys([])
       } catch (err) {
         message.error(err instanceof Error ? err.message : '加载盘点商品失败')
       } finally {
@@ -320,6 +480,8 @@ export default function StoreCount() {
     const nextDate = dayjs()
     const begin = async () => {
       const nextFilters = { category: '', subcategory: '', keyword: '' }
+      batchRequestIdRef.current = createCountRequestId()
+      batchInputsRef.current = {}
       setBatchDate(nextDate)
       setBatchRemark('')
       setBatchFilters(nextFilters)
@@ -343,31 +505,56 @@ export default function StoreCount() {
         await begin()
         return
       }
-      Modal.confirm({
-        title: '该门店今天已有盘点单',
-        content: '继续新建会生成另一张盘点单，是否继续？',
-        okText: '继续新建',
-        cancelText: '取消',
-        onOk: begin,
-      })
+      message.warning('该门店今天已有盘点单，请使用“修改实盘”或先作废原盘点单')
     } catch {
       await begin()
     }
   }
 
   function fillBatchBookStock() {
+    resetBatchRequestId()
+    const nextInputs = { ...batchInputsRef.current }
+    batchRows.forEach((row) => {
+      nextInputs[row.productId] = Number(row.bookQty || 0)
+    })
+    batchInputsRef.current = nextInputs
     setBatchRows((rows) =>
-      rows.map((row) => ({ ...row, countedInput: Number(row.stock || 0) })),
+      rows.map((row) => ({ ...row, countedInput: Number(row.bookQty || 0) })),
     )
   }
 
   function clearBatchInputs() {
+    resetBatchRequestId()
+    batchInputsRef.current = {}
     setBatchRows((rows) => rows.map((row) => ({ ...row, countedInput: null })))
     setBatchSelectedKeys([])
   }
 
   async function submitBatchCount() {
     if (!stockFilters.storeId) return
+    const hasProductFilters = !!(
+      batchFilters.category ||
+      batchFilters.subcategory ||
+      batchFilters.keyword.trim()
+    )
+    if (batchScope === 'all' && hasProductFilters) {
+      message.warning('当前存在商品筛选，请切换为“指定商品”后保存')
+      return
+    }
+    if (batchScope === 'all') {
+      const missingCount = batchRows.filter(
+        (row) =>
+          row.countedInput === null ||
+          row.countedInput === undefined ||
+          !Number.isFinite(Number(row.countedInput)),
+      ).length
+      if (missingCount > 0) {
+        message.warning(
+          `全场盘点还有 ${missingCount} 项未填写，可先点“按账面库存填入”再调整`,
+        )
+        return
+      }
+    }
     const selectedSet = new Set(batchSelectedKeys.map(String))
     const items = batchRows
       .filter((row) => batchScope === 'all' || selectedSet.has(row.productId))
@@ -386,10 +573,13 @@ export default function StoreCount() {
       return
     }
     setBatchSaving(true)
+    const requestId = batchRequestIdRef.current || createCountRequestId()
+    batchRequestIdRef.current = requestId
     try {
       const result = await api.storeCountSave({
         storeId: stockFilters.storeId,
         date: batchDate.format('YYYY-MM-DD'),
+        requestId,
         remark: batchRemark,
         scopeType: batchScope,
         includeZero: batchIncludeZero,
@@ -397,6 +587,8 @@ export default function StoreCount() {
         items,
       })
       message.success(`盘点保存成功，共 ${result.handled} 个商品`)
+      batchRequestIdRef.current = ''
+      batchInputsRef.current = {}
       setBatchOpen(false)
       await Promise.all([loadStock(), loadLogs(), loadDocuments()])
     } catch (err) {
@@ -435,29 +627,25 @@ export default function StoreCount() {
     setDocActionLoading(true)
     try {
       const detail = await api.storeCountDocumentDetail(record.countNo)
+      const document = detail.document || record
       const XLSX = await import('xlsx')
-      const sheet = XLSX.utils.json_to_sheet(
-        detail.items.map((item) => ({
-          序号: item.lineNo || '',
-          商品: item.productName,
-          规格: item.spec,
-          单位: item.unit,
-          账面数: item.bookQty,
-          实盘数: item.countedQty,
-          差异: item.diff,
-          单价: item.price,
-          差异金额: item.amount,
-          操作人: item.operator,
-          备注: item.remark,
-        })),
+      const rows = buildStoreCountDetailExportRows(
+        record,
+        detail,
+        dayjs().format('YYYY-MM-DD HH:mm:ss'),
       )
+      const sheet = XLSX.utils.aoa_to_sheet(rows)
       sheet['!cols'] = [
         { wch: 8 },
         { wch: 22 },
         { wch: 14 },
         { wch: 8 },
+        { wch: 16 },
+        { wch: 16 },
         { wch: 12 },
+        { wch: 14 },
         { wch: 12 },
+        { wch: 14 },
         { wch: 12 },
         { wch: 12 },
         { wch: 14 },
@@ -465,13 +653,101 @@ export default function StoreCount() {
         { wch: 24 },
       ]
       const workbook = XLSX.utils.book_new()
-      XLSX.utils.book_append_sheet(workbook, sheet, '盘点单')
-      XLSX.writeFile(workbook, `${record.countNo || '门店盘点单'}.xlsx`)
-      message.success('盘点单已导出')
+      XLSX.utils.book_append_sheet(workbook, sheet, '盘点单明细')
+      XLSX.writeFile(
+        workbook,
+        `${record.countNo || document.countNo || '门店盘点单'}.xlsx`,
+      )
+      const diffItemCount = detail.items.filter(
+        (item) => Number(item.diff || 0) !== 0,
+      ).length
+      message.success(`盘点单明细已导出（${diffItemCount} 项有差异商品）`)
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '导出盘点单失败')
+      message.error(err instanceof Error ? err.message : '导出盘点单明细失败')
     } finally {
       setDocActionLoading(false)
+    }
+  }
+
+  // 导出当前筛选条件下的全部盘点单（跨分页），与「订单」「下单统计」的导出习惯一致。
+  async function exportDocumentList() {
+    setDocExporting(true)
+    try {
+      const pageSize = 200
+      const rows: StoreCountDocumentSummary[] = []
+      let page = 1
+      let total = 0
+      do {
+        const res = await api.storeCountDocumentList({
+          page,
+          pageSize,
+          storeId: docFilters.storeId || undefined,
+          status: docFilters.status || undefined,
+          keyword: docFilters.keyword,
+          startDate: docFilters.range?.[0]
+            ? docFilters.range[0].format('YYYY-MM-DD')
+            : undefined,
+          endDate: docFilters.range?.[1]
+            ? docFilters.range[1].format('YYYY-MM-DD')
+            : undefined,
+        })
+        rows.push(...res.list)
+        total = res.total
+        page += 1
+      } while (rows.length < total && page <= 100)
+
+      if (!rows.length) {
+        message.warning('当前筛选条件下没有盘点单')
+        return
+      }
+
+      const storeName = docFilters.storeId
+        ? stores.find((store) => store.id === docFilters.storeId)?.name ||
+          docFilters.storeId
+        : '全部门店'
+      const rangeText =
+        docFilters.range?.[0] && docFilters.range?.[1]
+          ? `${docFilters.range[0].format('YYYY-MM-DD')} 至 ${docFilters.range[1].format('YYYY-MM-DD')}`
+          : '全部日期'
+      const XLSX = await import('xlsx')
+      const exportTime = dayjs()
+      const aoa = buildStoreCountListExportRows(rows, {
+        storeName,
+        status: docFilters.status,
+        rangeText,
+        keyword: docFilters.keyword,
+        exportedAt: exportTime.format('YYYY-MM-DD HH:mm:ss'),
+      })
+      const sheet = XLSX.utils.aoa_to_sheet(aoa)
+      sheet['!cols'] = [
+        { wch: 24 },
+        { wch: 12 },
+        { wch: 22 },
+        { wch: 10 },
+        { wch: 8 },
+        { wch: 12 },
+        { wch: 12 },
+        { wch: 14 },
+        { wch: 14 },
+        { wch: 12 },
+        { wch: 12 },
+        { wch: 12 },
+        { wch: 12 },
+        { wch: 10 },
+        { wch: 14 },
+        { wch: 18 },
+      ]
+      const workbook = XLSX.utils.book_new()
+      XLSX.utils.book_append_sheet(workbook, sheet, '盘点单列表')
+      XLSX.writeFile(
+        workbook,
+        `门店盘点单_${exportTime.format('YYYYMMDD_HHmmss')}.xlsx`,
+      )
+      message.success(`已导出 ${rows.length} 张盘点单`)
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '导出盘点单列表失败')
+    } finally {
+      setDocExporting(false)
     }
   }
 
@@ -533,6 +809,49 @@ export default function StoreCount() {
       setCorrectionSaving(false)
     }
   }
+
+  // 盘点单详情弹窗的合计：金额取单据里已存的下单价格快照。
+  const detailTotals = (docDetail ? docDetail.items : []).reduce(
+    (totals, item) => {
+      const price = Number(item.price || 0)
+      totals.book += Number(item.bookQty || 0)
+      totals.counted += Number(item.countedQty || 0)
+      totals.diff += Number(item.diff || 0)
+      totals.carryAmount += Number(item.carryAmount || 0)
+      totals.orderAmount += Number(item.orderAmount || 0)
+      totals.bookAmount += Number(
+        item.bookAmount !== undefined
+          ? item.bookAmount
+          : Number(item.bookQty || 0) * price,
+      )
+      totals.countedAmount += Number(
+        item.countedAmount !== undefined
+          ? item.countedAmount
+          : Number(item.countedQty || 0) * price,
+      )
+      totals.amount += Number(item.amount || 0)
+      return totals
+    },
+    {
+      book: 0,
+      counted: 0,
+      diff: 0,
+      carryAmount: 0,
+      orderAmount: 0,
+      bookAmount: 0,
+      countedAmount: 0,
+      amount: 0,
+    },
+  )
+  const detailItemCount = docDetail ? docDetail.items.length : 0
+  const detailPeriod =
+    docDetail && (docDetail.document.periodStart || docDetail.document.periodEnd)
+      ? `${docDetail.document.periodStart || docDetail.document.date} ~ ${
+          docDetail.document.periodEnd || docDetail.document.date
+        }`
+      : docDetail
+        ? docDetail.document.date
+        : '-'
 
   return (
     <>
@@ -653,7 +972,21 @@ export default function StoreCount() {
                       {
                         title: '门店库存',
                         dataIndex: 'stock',
-                        width: 100,
+                        width: 130,
+                        align: 'right',
+                        render: (value: number, record: StoreStockItem) => (
+                          <Space size={4}>
+                            {record.notCountedYet ? (
+                              <Tag color="orange">未建账</Tag>
+                            ) : null}
+                            <span>{Number(value || 0)}</span>
+                          </Space>
+                        ),
+                      },
+                      {
+                        title: '本月累计下单',
+                        dataIndex: 'monthOrderedQty',
+                        width: 110,
                         align: 'right',
                         render: (value: number) => Number(value || 0),
                       },
@@ -777,20 +1110,49 @@ export default function StoreCount() {
                       }))
                     }
                   />
-                  <DatePicker.RangePicker
-                    value={docFilters.range}
-                    onChange={(dates) =>
+                  <DatePicker
+                    placeholder="选择日期"
+                    style={{ width: 150 }}
+                    value={singleDayOf(docFilters.range)}
+                    onChange={(date) =>
                       setDocFilters((current) => ({
                         ...current,
-                        range:
-                          dates && dates[0] && dates[1]
-                            ? [dates[0], dates[1]]
-                            : null,
+                        // 单日筛选：区间收敛成同一天，后端仍按 startDate/endDate 过滤。
+                        range: date
+                          ? [date.startOf('day'), date.startOf('day')]
+                          : null,
+                        // 选单日后基准月份跟着该日期走，两个半月按钮才可预期。
+                        month: date ? date.startOf('month') : current.month,
+                      }))
+                    }
+                  />
+                  <MonthDatePresets
+                    month={docFilters.month}
+                    value={docFilters.range}
+                    onPickMonth={(month) =>
+                      setDocFilters((current) => ({
+                        ...current,
+                        month,
+                        range: [month.startOf('month'), month.endOf('month')],
+                      }))
+                    }
+                    onPick={(range, baseMonth) =>
+                      setDocFilters((current) => ({
+                        ...current,
+                        range,
+                        month: baseMonth ?? current.month,
                       }))
                     }
                   />
                   <Button type="primary" onClick={loadDocuments}>
                     查询
+                  </Button>
+                  <Button
+                    icon={<DownloadOutlined />}
+                    loading={docExporting}
+                    onClick={exportDocumentList}
+                  >
+                    导出 Excel
                   </Button>
                 </div>
                 <Spin spinning={docLoading}>
@@ -829,6 +1191,22 @@ export default function StoreCount() {
                         dataIndex: 'totalCountedQty',
                         width: 90,
                         align: 'right',
+                      },
+                      {
+                        title: '账面金额',
+                        dataIndex: 'totalBookAmount',
+                        width: 120,
+                        align: 'right',
+                        render: (value: number) => moneyText(value),
+                      },
+                      {
+                        title: '实盘金额',
+                        dataIndex: 'totalCountedAmount',
+                        width: 120,
+                        align: 'right',
+                        render: (value: number) => (
+                          <strong>{moneyText(value)}</strong>
+                        ),
                       },
                       {
                         title: '差异',
@@ -925,7 +1303,7 @@ export default function StoreCount() {
                               disabled={docActionLoading}
                               onClick={() => exportDocument(record)}
                             >
-                              导出
+                              导出明细
                             </Button>
                             <Button
                               type="link"
@@ -991,15 +1369,36 @@ export default function StoreCount() {
                       }))
                     }
                   />
-                  <DatePicker.RangePicker
-                    value={logFilters.range}
-                    onChange={(dates) =>
+                  <DatePicker
+                    placeholder="选择日期"
+                    style={{ width: 150 }}
+                    value={singleDayOf(logFilters.range)}
+                    onChange={(date) =>
                       setLogFilters((current) => ({
                         ...current,
-                        range:
-                          dates && dates[0] && dates[1]
-                            ? [dates[0], dates[1]]
-                            : null,
+                        // 单日筛选：区间收敛成同一天。
+                        range: date
+                          ? [date.startOf('day'), date.startOf('day')]
+                          : null,
+                        month: date ? date.startOf('month') : current.month,
+                      }))
+                    }
+                  />
+                  <MonthDatePresets
+                    month={logFilters.month}
+                    value={logFilters.range}
+                    onPickMonth={(month) =>
+                      setLogFilters((current) => ({
+                        ...current,
+                        month,
+                        range: [month.startOf('month'), month.endOf('month')],
+                      }))
+                    }
+                    onPick={(range, baseMonth) =>
+                      setLogFilters((current) => ({
+                        ...current,
+                        range,
+                        month: baseMonth ?? current.month,
                       }))
                     }
                   />
@@ -1061,6 +1460,13 @@ export default function StoreCount() {
                       },
                       { title: '单位', dataIndex: 'unit', width: 70 },
                       { title: '操作人', dataIndex: 'operator', width: 100 },
+                      {
+                        title: '状态',
+                        dataIndex: 'voided',
+                        width: 90,
+                        render: (value: boolean) =>
+                          value ? <Tag color="red">已作废</Tag> : <Tag>有效</Tag>,
+                      },
                       {
                         title: '来源',
                         dataIndex: 'source',
@@ -1137,7 +1543,32 @@ export default function StoreCount() {
           </span>
           <DatePicker
             value={batchDate}
-            onChange={(value) => value && setBatchDate(value)}
+            onChange={(value) => {
+              if (!value || value.isSame(batchDate, 'day')) return
+              const hasInputs = Object.values(batchInputsRef.current).some(
+                (input) => input !== null && input !== undefined,
+              )
+              const applyDate = () => {
+                batchInputsRef.current = {}
+                batchRequestIdRef.current = createCountRequestId()
+                setBatchDate(value)
+                setBatchRows((rows) =>
+                  rows.map((row) => ({ ...row, countedInput: null })),
+                )
+                setBatchSelectedKeys([])
+              }
+              if (!hasInputs) {
+                applyDate()
+                return
+              }
+              Modal.confirm({
+                title: '切换盘点日期？',
+                content: '切换后会清空当前已录入的实盘数。',
+                okText: '切换日期',
+                cancelText: '取消',
+                onOk: applyDate,
+              })
+            }}
             allowClear={false}
           />
           <Select
@@ -1148,6 +1579,7 @@ export default function StoreCount() {
               { value: 'selected', label: '指定商品' },
             ]}
             onChange={(value) => {
+              resetBatchRequestId()
               setBatchScope(value)
               if (value === 'all') setBatchSelectedKeys([])
             }}
@@ -1155,6 +1587,7 @@ export default function StoreCount() {
           <Checkbox
             checked={batchIncludeZero}
             onChange={(event) => {
+              resetBatchRequestId()
               setBatchIncludeZero(event.target.checked)
               loadBatchRows(batchFilters, {
                 includeZero: event.target.checked,
@@ -1166,6 +1599,7 @@ export default function StoreCount() {
           <Checkbox
             checked={batchOnlyBusiness}
             onChange={(event) => {
+              resetBatchRequestId()
               setBatchOnlyBusiness(event.target.checked)
               loadBatchRows(batchFilters, {
                 onlyBusiness: event.target.checked,
@@ -1234,7 +1668,10 @@ export default function StoreCount() {
               batchScope === 'selected'
                 ? {
                     selectedRowKeys: batchSelectedKeys,
-                    onChange: setBatchSelectedKeys,
+                    onChange: (keys) => {
+                      resetBatchRequestId()
+                      setBatchSelectedKeys(keys)
+                    },
                   }
                 : undefined
             }
@@ -1245,8 +1682,8 @@ export default function StoreCount() {
               { title: '规格', dataIndex: 'spec', width: 110 },
               { title: '单位', dataIndex: 'unit', width: 70 },
               {
-                title: '账面库存',
-                dataIndex: 'stock',
+                title: '账面数',
+                dataIndex: 'bookQty',
                 width: 100,
                 align: 'right',
               },
@@ -1261,21 +1698,27 @@ export default function StoreCount() {
                     value={row.countedInput}
                     placeholder="未盘点"
                     style={{ width: 110 }}
-                    onChange={(value) =>
-                      setBatchRows((rows) =>
-                        rows.map((item) =>
+                    onChange={(value) => {
+                      resetBatchRequestId()
+                      setBatchRows((rows) => {
+                        const countedInput =
+                          value === null || value === undefined
+                            ? null
+                            : Number(value)
+                        batchInputsRef.current = {
+                          ...batchInputsRef.current,
+                          [row.productId]: countedInput,
+                        }
+                        return rows.map((item) =>
                           item.productId === row.productId
                             ? {
                                 ...item,
-                                countedInput:
-                                  value === null || value === undefined
-                                    ? null
-                                    : Number(value),
+                                countedInput,
                               }
                             : item,
-                        ),
-                      )
-                    }
+                        )
+                      })
+                    }}
                   />
                 ),
               },
@@ -1285,7 +1728,7 @@ export default function StoreCount() {
                 align: 'right',
                 render: (_, row) => {
                   if (row.countedInput === null) return '-'
-                  const diff = Number(row.countedInput) - Number(row.stock || 0)
+                  const diff = Number(row.countedInput) - Number(row.bookQty || 0)
                   return (
                     <span
                       style={{
@@ -1310,7 +1753,10 @@ export default function StoreCount() {
           rows={2}
           value={batchRemark}
           placeholder="盘点备注（选填）"
-          onChange={(event) => setBatchRemark(event.target.value)}
+          onChange={(event) => {
+            resetBatchRequestId()
+            setBatchRemark(event.target.value)
+          }}
           style={{ marginTop: 12 }}
         />
         <Space
@@ -1330,7 +1776,7 @@ export default function StoreCount() {
       </Modal>
       <Modal
         title={`盘点单详情 · ${docDetail?.document.countNo || ''}`}
-        width={980}
+        width={1320}
         open={!!docDetail}
         onCancel={() => setDocDetail(null)}
         footer={null}
@@ -1355,8 +1801,12 @@ export default function StoreCount() {
                     <Tag color="green">已生效</Tag>
                   )}
                 </Descriptions.Item>
+                <Descriptions.Item label="盘点区间">{detailPeriod}</Descriptions.Item>
                 <Descriptions.Item label="范围">
                   {docDetail.document.scopeType === 'selected' ? '指定商品' : '全场'}
+                </Descriptions.Item>
+                <Descriptions.Item label="商品数">
+                  {docDetail.document.itemCount}
                 </Descriptions.Item>
                 <Descriptions.Item label="包含零库存">
                   {docDetail.document.includeZero ? '是' : '否'}
@@ -1364,35 +1814,158 @@ export default function StoreCount() {
                 <Descriptions.Item label="仅业务商品">
                   {docDetail.document.onlyBusiness ? '是' : '否'}
                 </Descriptions.Item>
-                <Descriptions.Item label="商品数">
-                  {docDetail.document.itemCount}
+                <Descriptions.Item label="账面合计">
+                  {qtyText(detailTotals.book)}
                 </Descriptions.Item>
-                <Descriptions.Item label="总数量">
-                  {docDetail.document.totalCountedQty}
+                <Descriptions.Item label="实盘合计">
+                  {qtyText(detailTotals.counted)}
                 </Descriptions.Item>
-                <Descriptions.Item label="净差异">
-                  {diffText(docDetail.document.totalDiff)}
+                <Descriptions.Item label="账面金额合计">
+                  {moneyText(detailTotals.bookAmount)}
+                </Descriptions.Item>
+                <Descriptions.Item label="实盘金额合计">
+                  <strong>{moneyText(detailTotals.countedAmount)}</strong>
+                </Descriptions.Item>
+                <Descriptions.Item
+                  label={<span title="最近一次有效盘点的实盘金额">上期结转金额</span>}
+                >
+                  {moneyText(detailTotals.carryAmount)}
+                </Descriptions.Item>
+                <Descriptions.Item
+                  label={<span title="上次盘点次日至本次盘点日期的订单行金额">本期领货金额</span>}
+                >
+                  {moneyText(detailTotals.orderAmount)}
+                </Descriptions.Item>
+                <Descriptions.Item label="差异合计">
+                  <span style={{ color: diffColor(detailTotals.diff) }}>
+                    {diffText(Math.round(detailTotals.diff * 1000) / 1000)}
+                  </span>
+                </Descriptions.Item>
+                <Descriptions.Item label="盘盈数量">
+                  {docDetail.document.gainQty}
+                </Descriptions.Item>
+                <Descriptions.Item label="盘亏数量">
+                  {docDetail.document.lossQty}
                 </Descriptions.Item>
                 <Descriptions.Item label="盘盈金额">
-                  ¥{Number(docDetail.document.gainAmount || 0).toFixed(2)}
+                  {moneyText(docDetail.document.gainAmount)}
                 </Descriptions.Item>
                 <Descriptions.Item label="盘亏金额">
-                  ¥{Number(docDetail.document.lossAmount || 0).toFixed(2)}
+                  {moneyText(docDetail.document.lossAmount)}
+                </Descriptions.Item>
+                <Descriptions.Item label="净差异金额">
+                  <span style={{ color: diffColor(docDetail.document.netAmount) }}>
+                    {moneyText(docDetail.document.netAmount)}
+                  </span>
                 </Descriptions.Item>
                 <Descriptions.Item label="操作人">
                   {docDetail.document.operator || '-'}
                 </Descriptions.Item>
+                <Descriptions.Item label="操作账号">
+                  {docDetail.document.operatorAccount || '-'}
+                </Descriptions.Item>
+                <Descriptions.Item label="创建时间">
+                  {docDetail.document.createdAt
+                    ? dayjs(String(docDetail.document.createdAt)).format(
+                        'YYYY-MM-DD HH:mm',
+                      )
+                    : '-'}
+                </Descriptions.Item>
+                <Descriptions.Item label="更新时间">
+                  {docDetail.document.updatedAt
+                    ? dayjs(String(docDetail.document.updatedAt)).format(
+                        'YYYY-MM-DD HH:mm',
+                      )
+                    : '-'}
+                </Descriptions.Item>
+                {docDetail.document.status === 'voided' ? (
+                  <Descriptions.Item label="作废时间">
+                    {docDetail.document.voidedAt
+                      ? dayjs(String(docDetail.document.voidedAt)).format(
+                          'YYYY-MM-DD HH:mm',
+                        )
+                      : '-'}
+                  </Descriptions.Item>
+                ) : null}
+                {docDetail.document.status === 'voided' ? (
+                  <Descriptions.Item label="作废人">
+                    {docDetail.document.voidedBy || '-'}
+                  </Descriptions.Item>
+                ) : null}
                 <Descriptions.Item label="备注" span={3}>
                   {docDetail.document.remark || '无'}
                 </Descriptions.Item>
               </Descriptions>
+              <div style={{ marginTop: 8, color: '#8c8c8c', fontSize: 12 }}>
+                金额口径：上期实盘金额 + 本期领货金额 - 本期实盘金额 = 本期消耗金额。
+                盘盈、盘亏金额按金额正负统计。
+              </div>
               <Table<StoreCountDocumentDetail['items'][number]>
                 rowKey="id"
                 size="small"
                 dataSource={docDetail.items}
                 pagination={false}
-                scroll={{ y: '52vh' }}
+                scroll={{ x: 1490, y: '52vh' }}
                 style={{ marginTop: 16 }}
+                summary={() => (
+                  <Table.Summary fixed>
+                    <Table.Summary.Row>
+                      <Table.Summary.Cell index={0} colSpan={4}>
+                        合计（共 {detailItemCount} 项商品）
+                      </Table.Summary.Cell>
+                      <Table.Summary.Cell index={4}>
+                        <div style={summaryRight}>
+                          {moneyText(detailTotals.carryAmount)}
+                        </div>
+                      </Table.Summary.Cell>
+                      <Table.Summary.Cell index={5}>
+                        <div style={summaryRight}>
+                          {moneyText(detailTotals.orderAmount)}
+                        </div>
+                      </Table.Summary.Cell>
+                      <Table.Summary.Cell index={6}>
+                        <div style={summaryRight}>-</div>
+                      </Table.Summary.Cell>
+                      <Table.Summary.Cell index={7}>
+                        <div style={summaryRight}>{qtyText(detailTotals.book)}</div>
+                      </Table.Summary.Cell>
+                      <Table.Summary.Cell index={8}>
+                        <div style={summaryRight}>
+                          {moneyText(detailTotals.bookAmount)}
+                        </div>
+                      </Table.Summary.Cell>
+                      <Table.Summary.Cell index={9}>
+                        <div style={summaryRight}>{qtyText(detailTotals.counted)}</div>
+                      </Table.Summary.Cell>
+                      <Table.Summary.Cell index={10}>
+                        <div style={summaryRight}>
+                          {moneyText(detailTotals.countedAmount)}
+                        </div>
+                      </Table.Summary.Cell>
+                      <Table.Summary.Cell index={11}>
+                        <div
+                          style={{
+                            ...summaryRight,
+                            color: diffColor(detailTotals.diff),
+                          }}
+                        >
+                          {diffText(Math.round(detailTotals.diff * 1000) / 1000)}
+                        </div>
+                      </Table.Summary.Cell>
+                      <Table.Summary.Cell index={12}>
+                        <div
+                          style={{
+                            ...summaryRight,
+                            color: diffColor(detailTotals.amount),
+                          }}
+                        >
+                          {moneyText(detailTotals.amount)}
+                        </div>
+                      </Table.Summary.Cell>
+                      <Table.Summary.Cell index={13} colSpan={3} />
+                    </Table.Summary.Row>
+                  </Table.Summary>
+                )}
                 columns={[
                   {
                     title: '序号',
@@ -1404,30 +1977,90 @@ export default function StoreCount() {
                   { title: '规格', dataIndex: 'spec', width: 100 },
                   { title: '单位', dataIndex: 'unit', width: 66 },
                   {
-                    title: '账面数',
-                    dataIndex: 'bookQty',
+                    title: (
+                      <span title="最近一次有效盘点的实盘金额">上期结转金额</span>
+                    ),
+                    dataIndex: 'carryAmount',
+                    width: 120,
+                    align: 'right',
+                    render: (value: number) => moneyText(value),
+                  },
+                  {
+                    title: (
+                      <span title="上次盘点次日至本次盘点日期的订单行金额">
+                        本期领货金额
+                      </span>
+                    ),
+                    dataIndex: 'orderAmount',
+                    width: 120,
+                    align: 'right',
+                    render: (value: number) => moneyText(value),
+                  },
+                  {
+                    title: '单价',
+                    dataIndex: 'price',
                     width: 90,
                     align: 'right',
+                    render: (value: number) => moneyText(value),
+                  },
+                  {
+                    title: '账面数',
+                    dataIndex: 'bookQty',
+                    width: 80,
+                    align: 'right',
+                  },
+                  {
+                    title: '账面金额',
+                    dataIndex: 'bookAmount',
+                    width: 110,
+                    align: 'right',
+                    render: (_, item) =>
+                      moneyText(
+                        Number(
+                          item.bookAmount !== undefined
+                            ? item.bookAmount
+                            : Number(item.bookQty || 0) * Number(item.price || 0),
+                        ),
+                      ),
                   },
                   {
                     title: '实盘数',
                     dataIndex: 'countedQty',
-                    width: 90,
+                    width: 80,
                     align: 'right',
+                  },
+                  {
+                    title: '实盘金额',
+                    dataIndex: 'countedAmount',
+                    width: 110,
+                    align: 'right',
+                    render: (_, item) =>
+                      moneyText(
+                        Number(
+                          item.countedAmount !== undefined
+                            ? item.countedAmount
+                            : Number(item.countedQty || 0) *
+                                Number(item.price || 0),
+                        ),
+                      ),
                   },
                   {
                     title: '差异',
                     dataIndex: 'diff',
-                    width: 90,
+                    width: 80,
                     align: 'right',
-                    render: (value: number) => diffText(value),
+                    render: (value: number) => (
+                      <span style={{ color: diffColor(value) }}>{diffText(value)}</span>
+                    ),
                   },
                   {
                     title: '差异金额',
                     dataIndex: 'amount',
-                    width: 100,
+                    width: 110,
                     align: 'right',
-                    render: (value: number) => `¥${Number(value || 0).toFixed(2)}`,
+                    render: (value: number) => (
+                      <span style={{ color: diffColor(value) }}>{moneyText(value)}</span>
+                    ),
                   },
                   { title: '操作人', dataIndex: 'operator', width: 100 },
                   { title: '备注', dataIndex: 'remark', ellipsis: true },

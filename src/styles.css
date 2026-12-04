@@ -468,6 +468,33 @@ body {
   color: var(--muted);
 }
 
+.matched-order-items {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.matched-order-item {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.matched-order-name {
+  font-weight: 600;
+}
+
+.matched-order-meta {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.matched-order-amount {
+  color: var(--brand);
+  font-size: 12px;
+}
+
 .row-selected > td {
   background: #fff1ec !important;
 }
@@ -694,16 +721,29 @@ body {
   top: 0;
   z-index: 10;
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  max-width: 241mm;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  max-width: 241.3mm;
   margin: 0 auto 16px;
   padding: 12px 16px;
   background: #ffffff;
   border: 1px solid var(--line);
   border-radius: 10px;
   box-shadow: 0 8px 24px rgba(32, 36, 42, 0.14);
+}
+
+/* 标题与按钮同排左对齐：按钮紧跟文字，不再被挤到面板外 */
+.stock-voucher-toolbar-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.stock-voucher-toolbar-title {
+  flex: 0 1 auto;
+  min-width: 0;
 }
 
 .stock-voucher-toolbar-desc {
@@ -713,9 +753,33 @@ body {
   font-size: 12px;
 }
 
+.stock-voucher-print-guide {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 8px;
+  color: #4b5563;
+  font-size: 12px;
+}
+
+.stock-voucher-print-guide-title {
+  color: #1f2937;
+  font-weight: 600;
+}
+
+.stock-voucher-calibration {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
 .stock-voucher-print {
-  width: 241mm;
+  width: 241.3mm;
   margin: 0 auto;
+  /* 顶部校准：正值=整体下移，负值=整体上移（补偿装纸/走纸起始相位） */
+  margin-top: var(--voucher-calibration-top, 0mm);
   background: transparent;
   color: #111111;
   font-family: "SimSun", "NSimSun", "宋体", serif;
@@ -724,10 +788,10 @@ body {
 .stock-voucher-sheet {
   display: flex;
   flex-direction: column;
-  width: 241mm;
-  height: 279mm;
-  min-height: 279mm;
-  max-height: 279mm;
+  width: 241.3mm;
+  height: var(--voucher-paper-height, 279.4mm);
+  min-height: var(--voucher-paper-height, 279.4mm);
+  max-height: var(--voucher-paper-height, 279.4mm);
   overflow: hidden;
   background: #ffffff;
   box-shadow: 0 12px 32px rgba(32, 36, 42, 0.2);
@@ -737,15 +801,24 @@ body {
   margin-top: 18px;
 }
 
+/* 按格打印（一页=一格）：预览里每格就是一张卡片，和出纸一致 */
+html.voucher-cell-mode .stock-voucher-sheet {
+  height: var(--voucher-cell-height, 93.1333mm);
+  min-height: var(--voucher-cell-height, 93.1333mm);
+  max-height: var(--voucher-cell-height, 93.1333mm);
+}
+
 .stock-voucher-page {
   display: flex;
   flex-direction: column;
-  flex: 0 0 93mm;
-  width: 241mm;
-  height: 93mm;
-  min-height: 93mm;
-  max-height: 93mm;
-  padding: 8mm 4mm 2mm;
+  flex: 0 0 var(--voucher-cell-height, 93.1333mm);
+  width: 241.3mm;
+  height: var(--voucher-cell-height, 93.1333mm);
+  min-height: var(--voucher-cell-height, 93.1333mm);
+  max-height: var(--voucher-cell-height, 93.1333mm);
+  /* 底部留 7mm：签名区上移约 5mm，给整张纸相位偏差留安全区 */
+  /* 左右用 --voucher-side-padding：纸上被裁时调大，把内容收进可打印区 */
+  padding: 4mm var(--voucher-side-padding, 20.5mm) 7mm;
   overflow: hidden;
   box-sizing: border-box;
 }
@@ -755,26 +828,105 @@ body {
   flex-direction: column;
   width: 100%;
   min-height: 100%;
-  transform: scale(var(--voucher-fit-scale, 1));
-  transform-origin: top center;
 }
 
 .stock-voucher-empty-slot {
-  flex: 0 0 93mm;
-  width: 241mm;
-  height: 93mm;
-  min-height: 93mm;
-  max-height: 93mm;
+  flex: 0 0 var(--voucher-cell-height, 93.1333mm);
+  width: 241.3mm;
+  height: var(--voucher-cell-height, 93.1333mm);
+  min-height: var(--voucher-cell-height, 93.1333mm);
+  max-height: var(--voucher-cell-height, 93.1333mm);
 }
 
-.stock-voucher-header {
-  margin-bottom: var(--voucher-title-gap, 1mm);
-  text-align: center;
-  font-size: var(--voucher-header-size, 7.5pt);
+.stock-voucher-calib {
+  position: relative;
+}
+
+.stock-voucher-calib::before,
+.stock-voucher-calib::after {
+  content: "";
+  position: absolute;
+  /* 延伸到纸张左右边缘：黑条两端即打印机实际可打印边界，便于量左右边距 */
+  left: -4mm;
+  right: -4mm;
+  background: #000000;
+}
+
+/* Solid detector bar: any browser header band would sit right above/over it. */
+.stock-voucher-calib::before {
+  top: 0;
+  height: 1.5mm;
+}
+
+.stock-voucher-calib::after {
+  bottom: 0;
+  height: 0.5mm;
+}
+
+.stock-voucher-calib-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 1mm;
+}
+
+.stock-voucher-calib-index {
+  font-size: 22pt;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.stock-voucher-calib-note {
+  font-size: 9pt;
+}
+
+.stock-voucher-calib-hint {
+  font-size: 7.5pt;
+  color: #333333;
+}
+
+.stock-voucher-calib-ticks {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  bottom: 0;
+}
+
+.stock-voucher-calib-tick {
+  position: absolute;
+  left: 0;
+  width: 16mm;
+  border-top: 0.25mm solid #9aa0a6;
+}
+
+.stock-voucher-calib-tick em {
+  position: absolute;
+  left: 17mm;
+  top: -1.2mm;
+  font-size: 6.5pt;
+  font-style: normal;
+  color: #555555;
+}
+
+.stock-voucher-calib-origin {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 4mm;
+  border-top: 0.3mm dashed #c0392b;
+}
+
+.stock-voucher-calib-origin em {
+  position: absolute;
+  right: 0;
+  top: -1.4mm;
+  font-size: 6.5pt;
+  font-style: normal;
+  color: #c0392b;
 }
 
 .stock-voucher-title {
-  margin: 0 0 var(--voucher-title-gap, 1mm);
+  margin: 0;
   text-align: center;
   font-size: var(--voucher-title-size, 12pt);
   font-weight: 700;
@@ -782,23 +934,19 @@ body {
 }
 
 .stock-voucher-title-row {
+  position: relative;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: center;
   margin-bottom: 0.7mm;
 }
 
 .stock-voucher-no {
+  position: absolute;
+  right: 0;
   font-size: var(--voucher-no-size, 7.5pt);
   color: #333333;
   white-space: nowrap;
-}
-
-.stock-voucher-subtitle {
-  margin-bottom: 2mm;
-  text-align: center;
-  font-size: 9pt;
-  color: #333333;
 }
 
 .stock-voucher-meta {
@@ -833,6 +981,34 @@ body {
   height: var(--voucher-row-height, 10mm);
 }
 
+.stock-voucher-remark-cell {
+  position: relative;
+}
+
+.stock-voucher-remark-text {
+  overflow-wrap: anywhere;
+}
+
+.stock-voucher-remark-legacy {
+  color: #555555;
+}
+
+.stock-voucher-remark-action {
+  display: inline;
+  margin-left: 0.8mm;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--brand);
+  font: inherit;
+  line-height: inherit;
+  cursor: pointer;
+}
+
+.stock-voucher-remark-action:hover {
+  text-decoration: underline;
+}
+
 .stock-voucher-table th {
   background: #f2f2f2;
   font-weight: 700;
@@ -853,12 +1029,15 @@ body {
 }
 
 .stock-voucher-col-qty {
-  width: 14mm;
+  width: 16mm;
 }
 
-.stock-voucher-col-price,
+.stock-voucher-col-price {
+  width: 26mm;
+}
+
 .stock-voucher-col-amount {
-  width: 22mm;
+  width: 28mm;
 }
 
 .stock-voucher-center {
@@ -875,12 +1054,6 @@ body {
   font-size: var(--voucher-table-total-size, 7.5pt);
 }
 
-.stock-voucher-note {
-  margin-top: 1.5mm;
-  font-size: 8.5pt;
-  color: #333333;
-}
-
 .stock-voucher-sign {
   display: flex;
   justify-content: space-between;
@@ -893,13 +1066,6 @@ body {
   justify-content: flex-start;
   margin-top: calc(var(--voucher-sign-gap, 1mm) / 2);
   padding-top: 0;
-}
-
-.stock-voucher-footer {
-  margin-top: var(--voucher-sign-gap, 1mm);
-  text-align: center;
-  font-size: var(--voucher-footer-size, 7.5pt);
-  color: #333333;
 }
 
 .voucher-preview-shell {
@@ -930,13 +1096,13 @@ body {
 
 @media print {
   @page {
-    size: 241mm 279mm;
+    size: 241.3mm 279.4mm;
     margin: 0;
   }
 
   html,
   body {
-    width: 241mm;
+    width: 241.3mm;
     height: auto;
     margin: 0;
     padding: 0;
@@ -957,7 +1123,7 @@ body {
     position: absolute;
     top: 0;
     left: 0;
-    width: 241mm;
+    width: 241.3mm;
     overflow: visible;
     padding: 0;
     margin: 0;
@@ -968,32 +1134,98 @@ body {
     display: none !important;
   }
 
+  .stock-voucher-remark-action {
+    display: none !important;
+  }
+
   .stock-voucher-print {
     position: static;
-    width: 241mm;
-    margin: 0;
+    width: 241.3mm;
+    /* 打印时同样要保留顶部校准位移（负值=整体上移） */
+    margin: var(--voucher-calibration-top, 0mm) 0 0;
     box-shadow: none;
   }
 
   .stock-voucher-sheet {
     break-inside: avoid;
     page-break-inside: avoid;
-    width: 241mm;
-    height: 279mm;
-    min-height: 279mm;
-    max-height: 279mm;
+    width: 241.3mm;
+    height: var(--voucher-paper-height, 279.4mm);
+    min-height: var(--voucher-paper-height, 279.4mm);
+    max-height: var(--voucher-paper-height, 279.4mm);
     margin: 0;
+    overflow: hidden;
+    overflow: clip;
     box-shadow: none;
+  }
+
+  .stock-voucher-sheet + .stock-voucher-sheet {
+    margin-top: 0;
+  }
+
+  /* 按格打印：一格一页；页长 = 格高（由 @page 注入），纸只走用到的格数 */
+  html.voucher-cell-mode .stock-voucher-print {
+    /* 正值校准改由格内 padding 承担（避免整体下移多出空白页），这里只留负值上移 */
+    margin: min(var(--voucher-calibration-top, 0mm), 0mm) 0 0;
+  }
+
+  html.voucher-cell-mode .stock-voucher-sheet {
+    height: var(--voucher-cell-height, 93.1333mm);
+    min-height: var(--voucher-cell-height, 93.1333mm);
+    max-height: var(--voucher-cell-height, 93.1333mm);
+    break-after: page;
+    page-break-after: always;
+  }
+
+  html.voucher-cell-mode .stock-voucher-sheet:last-child {
+    break-after: auto;
+    page-break-after: auto;
+  }
+
+  html.voucher-cell-mode .stock-voucher-page {
+    padding-top: calc(4mm + max(var(--voucher-calibration-top, 0mm), 0mm));
+  }
+
+  /* 首页补偿在按格模式下只作用于第 1 页：正值收进格内，负值整体上移 */
+  html.voucher-cell-mode .stock-voucher-sheet:first-child {
+    margin-top: min(var(--voucher-first-offset, 0mm), 0mm);
+  }
+
+  html.voucher-cell-mode
+    .stock-voucher-sheet:first-child
+    .stock-voucher-page {
+    padding-top: calc(
+      4mm + max(var(--voucher-calibration-top, 0mm), 0mm) +
+        max(var(--voucher-first-offset, 0mm), 0mm)
+    );
   }
 
   .stock-voucher-page {
     break-inside: avoid;
     page-break-inside: avoid;
-    width: 241mm;
-    height: 93mm;
-    min-height: 93mm;
-    max-height: 93mm;
+    width: 241.3mm;
+    flex: 0 0 var(--voucher-cell-height, 93.1333mm);
+    height: var(--voucher-cell-height, 93.1333mm);
+    min-height: var(--voucher-cell-height, 93.1333mm);
+    max-height: var(--voucher-cell-height, 93.1333mm);
     overflow: hidden;
+    overflow: clip;
+    contain: paint;
+  }
+
+  .stock-voucher-empty-slot {
+    flex: 0 0 var(--voucher-cell-height, 93.1333mm);
+    height: var(--voucher-cell-height, 93.1333mm);
+    min-height: var(--voucher-cell-height, 93.1333mm);
+    max-height: var(--voucher-cell-height, 93.1333mm);
+  }
+
+  .stock-voucher-content {
+    height: auto;
+    max-height: none;
+    overflow: hidden;
+    overflow: clip;
+    contain: paint;
   }
 }
 

@@ -9,6 +9,7 @@ import type {
   InventoryItem,
   OrderDetailData,
   OrderItem,
+  OrderItemRemarkUpdateResult,
   OrderQuantityChange,
   OrderQuantityUpdateResult,
   OrderReplaceItemResult,
@@ -19,8 +20,10 @@ import type {
   PrintLogItem,
   PrintTemplate,
   PrintTemplateType,
+  ProductDuplicateCheckResult,
   ProductOption,
   ProductItem,
+  ProductPriceLogItem,
   StatsSummary,
   StoreCountDocumentDetail,
   StoreCountDocumentSummary,
@@ -121,9 +124,29 @@ export const api = {
     callAdmin<{ list: ProductOption[] }>({ action: 'product.options' }),
   productCreate: (data: object) =>
     callAdmin<{ id: string }>({ action: 'product.create', ...data }),
+  productCheckDuplicate: (data: {
+    name: string
+    unit: string
+    excludeId?: string
+  }) =>
+    callAdmin<ProductDuplicateCheckResult>({
+      action: 'product.checkDuplicate',
+      ...data,
+    }),
   productUpdate: (data: object) =>
     callAdmin<{ id: string }>({ action: 'product.update', ...data }),
+  productPriceLogs: (data: object) =>
+    callAdmin<PageResult<ProductPriceLogItem>>({ action: 'product.priceLogs', ...data }),
+  productReorder: (data: { categoryKey: string; ids: string[] }) =>
+    callAdmin<{ updated: number }>({ action: 'product.reorder', ...data }),
   productDelete: (id: string) => callAdmin<{ id: string }>({ action: 'product.delete', id }),
+  productDeleteMany: (ids: string[]) =>
+    callAdmin<{ deleted: number }>({ action: 'product.deleteMany', ids }),
+  productMerge: (ids: string[]) =>
+    callAdmin<{ survivorId: string; survivorName: string; mergedCount: number }>({
+      action: 'product.merge',
+      ids,
+    }),
 
   inventoryList: (data: object) =>
     callAdmin<PageResult<InventoryItem>>({ action: 'inventory.list', ...data }),
@@ -132,7 +155,7 @@ export const api = {
   storeStockList: (data: object) =>
     callAdmin<PageResult<StoreStockItem>>({ action: 'store.stock.list', ...data }),
   storeCountSave: (data: object) =>
-    callAdmin<{ countNo: string; handled: number }>({
+    callAdmin<{ countNo: string; handled: number; duplicate?: boolean }>({
       action: 'store.count.save',
       ...data,
     }),
@@ -222,6 +245,14 @@ export const api = {
     callAdmin<PageResult<OrderItem>>({ action: 'order.list', ...data }),
   orderDetail: (orderNo: string) =>
     callAdmin<OrderDetailData>({ action: 'order.detail', orderNo }),
+  orderUpdatePrintStatus: (data: { orderNo: string; printed: boolean }) =>
+    callAdmin<{
+      orderNo: string
+      printed: boolean
+      printedAt: string | Date | null
+      printedBy: string
+      printedByAccount: string
+    }>({ action: 'order.updatePrintStatus', ...data }),
   orderCancel: (orderNo: string) =>
     callAdmin<{ orderNo: string; status: string }>({ action: 'order.cancel', orderNo }),
   orderUpdateQty: (data: { orderNo: string; changes: OrderQuantityChange[] }) =>
@@ -231,6 +262,8 @@ export const api = {
     productId: string
     newProductId: string
   }) => callAdmin<OrderReplaceItemResult>({ action: 'order.replaceItem', ...data }),
+  orderUpdateItemRemark: (data: { orderNo: string; productId: string; remark: string }) =>
+    callAdmin<OrderItemRemarkUpdateResult>({ action: 'order.updateItemRemark', ...data }),
 
   userList: (data: object) =>
     callAdmin<PageResult<UserItem>>({ action: 'user.list', ...data }),

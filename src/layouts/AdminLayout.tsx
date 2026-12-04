@@ -10,6 +10,7 @@ import {
   EditOutlined,
   ExperimentOutlined,
   FileTextOutlined,
+  HistoryOutlined,
   LogoutOutlined,
   PrinterOutlined,
   ProfileOutlined,
@@ -25,6 +26,7 @@ const menuItems = [
   { key: '/dashboard', icon: <DashboardOutlined />, label: '总览' },
   { key: '/categories', icon: <AppstoreOutlined />, label: '分类' },
   { key: '/products', icon: <ProfileOutlined />, label: '商品' },
+  { key: '/product-price-logs', icon: <HistoryOutlined />, label: '调价记录' },
   {
     key: 'inventory-group',
     icon: <DatabaseOutlined />,

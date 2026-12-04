@@ -25,13 +25,16 @@ import {
 import dayjs, { type Dayjs } from 'dayjs'
 import { api } from '../api'
 import PageHeader from '../components/PageHeader'
-import OrderVoucherPrint from '../components/OrderVoucherPrint'
+import OrderVoucherPrint, {
+  type OrderVoucherRemarkTarget,
+} from '../components/OrderVoucherPrint'
 import ProductInlineSelect from '../components/ProductInlineSelect'
 import { voucherFallback } from '../printTemplateDefaults'
 import type {
   OrderDetailData,
   OrderDetailLine,
   OrderItem,
+  OrderMatchedItem,
   OrderVoucherGroup,
   OrderVoucherLine,
   PrinterItem,
@@ -42,6 +45,7 @@ import type {
 
 interface OrderFilters {
   keyword: string
+  productKeyword: string
   storeId: string
   status: string
   range: [Dayjs, Dayjs] | null
@@ -62,6 +66,7 @@ export default function Orders() {
   const [total, setTotal] = useState(0)
   const [filters, setFilters] = useState<OrderFilters>({
     keyword: '',
+    productKeyword: '',
     storeId: '',
     status: '',
     range: null,
@@ -83,10 +88,15 @@ export default function Orders() {
   const [voucherTemplate, setVoucherTemplate] = useState<PrintTemplate>(voucherFallback)
   const [voucherLoading, setVoucherLoading] = useState(false)
   const [exporting, setExporting] = useState(false)
+  const [printStatusSaving, setPrintStatusSaving] = useState('')
   const [products, setProducts] = useState<ProductOption[]>([])
   const [replaceItem, setReplaceItem] = useState<OrderDetailLine | null>(null)
   const [replacementProductId, setReplacementProductId] = useState('')
   const [replacementSaving, setReplacementSaving] = useState(false)
+  const [itemRemarkTarget, setItemRemarkTarget] =
+    useState<OrderVoucherRemarkTarget | null>(null)
+  const [itemRemarkDraft, setItemRemarkDraft] = useState('')
+  const [itemRemarkSaving, setItemRemarkSaving] = useState(false)
   const qtyInputRefs = useRef<Record<string, { focus: () => void } | null>>({})
 
   const load = useCallback(async () => {
@@ -96,6 +106,7 @@ export default function Orders() {
         page,
         pageSize,
         keyword: filters.keyword,
+        productKeyword: filters.productKeyword,
         storeId: filters.storeId,
         status: filters.status,
         startDate: filters.range?.[0] ? filters.range[0].format('YYYY-MM-DD') : '',
@@ -165,28 +176,102 @@ export default function Orders() {
     setReplacementSaving(false)
   }
 
+  function openItemRemarkEditor(target: OrderVoucherRemarkTarget) {
+    setItemRemarkTarget(target)
+    setItemRemarkDraft(target.remark)
+  }
+
+  function closeItemRemarkEditor() {
+    if (itemRemarkSaving) return
+    setItemRemarkTarget(null)
+    setItemRemarkDraft('')
+  }
+
+  async function saveItemRemark() {
+    if (!itemRemarkTarget || itemRemarkSaving) return
+    const remark = itemRemarkDraft.replace(/\s+/g, ' ').trim()
+    if (Array.from(remark).length > 50) {
+      message.error({
+        content: '商品备注不能超过 50 字',
+        style: { zIndex: 10001 },
+      })
+      return
+    }
+    if (remark === itemRemarkTarget.remark) return
+    setItemRemarkSaving(true)
+    try {
+      const result = await api.orderUpdateItemRemark({
+        orderNo: itemRemarkTarget.orderNo,
+        productId: itemRemarkTarget.productId,
+        remark,
+      })
+      setVoucherGroups((current) =>
+        current.map((group) =>
+          group.orderNo === result.orderNo
+            ? {
+                ...group,
+                logs: group.logs.map((log) =>
+                  log.productId === result.productId
+                    ? { ...log, remark: result.remark }
+                    : log,
+                ),
+              }
+            : group,
+        ),
+      )
+      setDetail((current) =>
+        current && current.order.orderNo === result.orderNo
+          ? {
+              ...current,
+              items: current.items.map((item) =>
+                item.productId === result.productId
+                  ? { ...item, remark: result.remark }
+                  : item,
+              ),
+            }
+          : current,
+      )
+      setItemRemarkTarget(null)
+      setItemRemarkDraft('')
+      message.success({
+        content: '商品备注已更新',
+        style: { zIndex: 10001 },
+      })
+    } catch (err) {
+      message.error({
+        content: err instanceof Error ? err.message : '商品备注更新失败',
+        style: { zIndex: 10001 },
+      })
+    } finally {
+      setItemRemarkSaving(false)
+    }
+  }
+
   function buildOrderVoucherGroup(
     detailData: OrderDetailData,
   ): OrderVoucherGroup | null {
     const logs: OrderVoucherLine[] = detailData.items
       .filter((item) => Number(item.qty || 0) > 0)
-      .map((item, index) => ({
+      .map((item) => ({
         id: `${detailData.order.orderNo}-${item.productId}`,
+        productId: item.productId,
         productName: item.productName,
         spec: item.spec,
         unit: item.unit || '件',
         qty: Number(item.qty || 0),
         price: Number(item.price || 0),
         amount: Number(item.price || 0) * Number(item.qty || 0),
-        remark: index === 0 ? detailData.order.remark || '' : '',
+        remark: item.remark || '',
       }))
     if (!logs.length) return null
     return {
       orderNo: detailData.order.orderNo,
+      status: detailData.order.status,
       storeName: detailData.order.storeName,
       time: detailData.order.time,
       itemCount: logs.reduce((sum, item) => sum + item.qty, 0),
       operator: '',
+      orderRemark: detailData.order.remark || '',
       logs,
     }
   }
@@ -249,6 +334,7 @@ export default function Orders() {
           page: nextPage,
           pageSize: 200,
           keyword: filters.keyword,
+          productKeyword: filters.productKeyword,
           storeId: filters.storeId,
           status: filters.status,
           startDate: filters.range?.[0]
@@ -268,16 +354,28 @@ export default function Orders() {
         return
       }
       const XLSX = await import('xlsx')
+      const hasProductFilter = !!filters.productKeyword.trim()
       const sheet = XLSX.utils.json_to_sheet(
-        rows.map((row) => ({
-          订单号: row.orderNo,
-          门店: row.storeName,
-          下单时间: row.time,
-          商品件数: Number(row.itemCount || 0),
-          金额: Number(row.totalAmount || 0),
-          状态: row.status,
-          备注: row.remark || '',
-        })),
+        rows.map((row) => {
+          const exportRow: Record<string, string | number> = {
+            订单号: row.orderNo,
+            门店: row.storeName,
+            下单时间: row.time,
+            商品件数: Number(row.itemCount || 0),
+            金额: Number(row.totalAmount || 0),
+            状态: row.status,
+            备注: row.remark || '',
+          }
+          if (hasProductFilter) {
+            exportRow.匹配商品 = (row.matchedItems || [])
+              .map(
+                (item) =>
+                  `${item.productName}${item.spec ? `（${item.spec}）` : ''} × ${item.qty}${item.unit || ''} ¥${Number(item.subtotal || 0).toFixed(2)}`,
+              )
+              .join('；')
+          }
+          return exportRow
+        }),
       )
       sheet['!cols'] = [
         { wch: 22 },
@@ -469,6 +567,39 @@ export default function Orders() {
     })
   }
 
+  async function togglePrinted(record: OrderItem) {
+    if (printStatusSaving) return
+    const printed = !record.printed
+    setPrintStatusSaving(record.orderNo)
+    try {
+      const result = await api.orderUpdatePrintStatus({
+        orderNo: record.orderNo,
+        printed,
+      })
+      const patch = {
+        printed: result.printed,
+        printedAt: result.printedAt,
+        printedBy: result.printedBy,
+        printedByAccount: result.printedByAccount,
+      }
+      setList((current) =>
+        current.map((row) =>
+          row.orderNo === result.orderNo ? { ...row, ...patch } : row,
+        ),
+      )
+      setDetail((current) =>
+        current && current.order.orderNo === result.orderNo
+          ? { ...current, order: { ...current.order, ...patch } }
+          : current,
+      )
+      message.success(printed ? '已标记为已打印' : '已标记为未打印')
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '更新打印状态失败')
+    } finally {
+      setPrintStatusSaving('')
+    }
+  }
+
   async function openPrint(orderNo: string) {
     setPrintOrderNo(orderNo)
     setCopies(1)
@@ -524,7 +655,7 @@ export default function Orders() {
     <>
       <PageHeader
         title="订单管理"
-        subtitle="按门店、日期和状态查看全部门店订单。"
+        subtitle="按商品、门店、日期和状态查询历史订单。"
         extra={
           <Space>
             <Button
@@ -540,7 +671,7 @@ export default function Orders() {
               disabled={selectedOrderKeys.length === 0}
               onClick={() => printOrderVouchers(selectedOrderKeys.map(String))}
             >
-              打印凭证
+              预览凭证
               {selectedOrderKeys.length ? `（${selectedOrderKeys.length}）` : ''}
             </Button>
           </Space>
@@ -554,6 +685,16 @@ export default function Orders() {
           style={{ width: 200 }}
           value={filters.keyword}
           onChange={(e) => setFilters((f) => ({ ...f, keyword: e.target.value }))}
+        />
+        <Input
+          allowClear
+          placeholder="搜索商品名称/规格"
+          prefix={<SearchOutlined />}
+          style={{ width: 220 }}
+          value={filters.productKeyword}
+          onChange={(e) =>
+            setFilters((f) => ({ ...f, productKeyword: e.target.value }))
+          }
         />
         <Select
           allowClear
@@ -575,6 +716,7 @@ export default function Orders() {
           onChange={(value) => setFilters((f) => ({ ...f, status: value || '' }))}
         />
         <DatePicker.RangePicker
+          placeholder={['开始日期', '结束日期']}
           value={filters.range}
           onChange={(value) => setFilters((f) => ({ ...f, range: value as [Dayjs, Dayjs] | null }))}
         />
@@ -608,6 +750,44 @@ export default function Orders() {
             }}
             columns={[
               { title: '订单号', dataIndex: 'orderNo', width: 170 },
+              ...(filters.productKeyword.trim()
+                ? [
+                    {
+                      title: '匹配商品',
+                      dataIndex: 'matchedItems',
+                      width: 360,
+                      render: (items: OrderMatchedItem[] | undefined) =>
+                        items?.length ? (
+                          <div className="matched-order-items">
+                            {items.map((item, index) => (
+                              <div
+                                className="matched-order-item"
+                                key={`${item.productId}-${index}`}
+                              >
+                                <span className="matched-order-name">
+                                  {item.productName}
+                                </span>
+                                {item.spec ? (
+                                  <span className="matched-order-meta">
+                                    （{item.spec}）
+                                  </span>
+                                ) : null}
+                                <span className="matched-order-meta">
+                                  × {item.qty}
+                                  {item.unit || ''}
+                                </span>
+                                <span className="matched-order-amount">
+                                  ¥{Number(item.subtotal || 0).toFixed(2)}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          '-'
+                        ),
+                    },
+                  ]
+                : []),
               { title: '门店', dataIndex: 'storeName', width: 150 },
               { title: '下单时间', dataIndex: 'time', width: 170 },
               { title: '商品件数', dataIndex: 'itemCount', width: 100, align: 'right' },
@@ -621,9 +801,39 @@ export default function Orders() {
               {
                 title: '状态',
                 dataIndex: 'status',
-                width: 100,
-                render: (status: string) => (
-                  <Tag color={status === '已下单' ? 'orange' : 'default'}>{status}</Tag>
+                width: 225,
+                render: (status: string, record) => (
+                  <Space size={4} wrap>
+                    <Tag color={status === '已下单' ? 'orange' : 'default'}>{status}</Tag>
+                    <Tag
+                      color={record.printed ? 'green' : 'default'}
+                      title={
+                        record.printed
+                          ? [
+                              record.printedAt
+                                ? dayjs(String(record.printedAt)).format(
+                                    'YYYY-MM-DD HH:mm',
+                                  )
+                                : '',
+                              record.printedBy || record.printedByAccount || '',
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')
+                          : '尚未人工标记为已打印'
+                      }
+                    >
+                      {record.printed ? '已打印' : '未打印'}
+                    </Tag>
+                    <Button
+                      type="link"
+                      size="small"
+                      loading={printStatusSaving === record.orderNo}
+                      disabled={!!printStatusSaving && printStatusSaving !== record.orderNo}
+                      onClick={() => togglePrinted(record)}
+                    >
+                      {record.printed ? '改为未打印' : '标记已打印'}
+                    </Button>
+                  </Space>
                 ),
               },
               {
@@ -646,7 +856,7 @@ export default function Orders() {
                       disabled={record.status !== '已下单' || voucherLoading}
                       onClick={() => printOrderVouchers([record.orderNo])}
                     >
-                      打印凭证
+                      预览凭证
                     </Button>
                     {record.status === '已下单' ? (
                       <>
@@ -868,6 +1078,45 @@ export default function Orders() {
         ) : null}
       </Modal>
       <Modal
+        title="商品备注"
+        width={520}
+        open={!!itemRemarkTarget}
+        onCancel={closeItemRemarkEditor}
+        maskClosable={false}
+        keyboard={!itemRemarkSaving}
+        destroyOnClose
+        zIndex={10000}
+        footer={[
+          <Button
+            key="cancel"
+            onClick={closeItemRemarkEditor}
+            disabled={itemRemarkSaving}
+          >
+            取消
+          </Button>,
+          <Button
+            key="save"
+            type="primary"
+            loading={itemRemarkSaving}
+            disabled={
+              !itemRemarkTarget ||
+              itemRemarkDraft.replace(/\s+/g, ' ').trim() === itemRemarkTarget.remark
+            }
+            onClick={saveItemRemark}
+          >
+            保存备注
+          </Button>,
+        ]}
+      >
+        <Input
+          value={itemRemarkDraft}
+          maxLength={50}
+          showCount
+          placeholder="请输入该商品行备注"
+          onChange={(event) => setItemRemarkDraft(event.target.value)}
+        />
+      </Modal>
+      <Modal
         title="更换商品"
         width={560}
         open={!!replaceItem}
@@ -989,6 +1238,7 @@ export default function Orders() {
         groups={voucherGroups}
         template={voucherTemplate}
         onClose={() => setVoucherOpen(false)}
+        onEditItemRemark={openItemRemarkEditor}
       />
     </>
   )

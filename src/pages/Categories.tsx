@@ -11,7 +11,7 @@ import {
   Table,
   message,
 } from 'antd'
-import { ArrowDownOutlined, ArrowUpOutlined, PlusOutlined } from '@ant-design/icons'
+import { ArrowDownOutlined, ArrowUpOutlined } from '@ant-design/icons'
 import { api } from '../api'
 import PageHeader from '../components/PageHeader'
 import type { CategoryItem } from '../types'
@@ -46,13 +46,6 @@ export default function Categories() {
   useEffect(() => {
     load()
   }, [load])
-
-  function openCreate() {
-    setEditing(null)
-    form.resetFields()
-    form.setFieldsValue({ sort: list.length + 1, subcategories: [] })
-    setDrawerOpen(true)
-  }
 
   function openEdit(record: CategoryItem) {
     setEditing(record)
@@ -124,11 +117,6 @@ export default function Categories() {
       <PageHeader
         title="商品分类"
         subtitle="管理荤菜、素菜、物料分类及子分类。"
-        extra={
-          <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
-            新建分类
-          </Button>
-        }
       />
       <div className="panel-card">
         <Spin spinning={loading}>
@@ -168,7 +156,7 @@ export default function Categories() {
         </Spin>
       </div>
       <Modal
-        title={editing ? '编辑分类' : '新建分类'}
+        title="编辑分类"
         width={480}
         open={drawerOpen}
         onCancel={() => setDrawerOpen(false)}

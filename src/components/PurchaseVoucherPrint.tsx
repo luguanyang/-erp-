@@ -1,7 +1,9 @@
 import { createPortal } from 'react-dom'
+import { useEffect } from 'react'
 import { Button, Space } from 'antd'
 import { CloseOutlined, PrinterOutlined } from '@ant-design/icons'
 import dayjs from 'dayjs'
+import { applyVoucherPaperSettings, readPrintMode } from '../printPaper'
 import type { DepartmentLogItem } from '../types'
 
 export interface PurchaseVoucherGroup {
@@ -47,6 +49,10 @@ export default function PurchaseVoucherPrint({
   groups,
   onClose,
 }: PurchaseVoucherPrintProps) {
+  useEffect(() => {
+    if (open) applyVoucherPaperSettings()
+  }, [open])
+
   if (!open) return null
 
   const allLogs = groups.flatMap((group) => group.logs)
@@ -72,26 +78,33 @@ export default function PurchaseVoucherPrint({
   return createPortal(
     <div className="stock-voucher-overlay">
       <div className="stock-voucher-toolbar">
-        <div>
-          <strong>采购流水凭证</strong>
-          <span className="stock-voucher-toolbar-desc">
-            {totalLogs > 1
-              ? `共 ${totalLogs} 条采购记录，${pages.length} 张凭证`
-              : '单条采购记录'}
-          </span>
+        <div className="stock-voucher-toolbar-head">
+          <div className="stock-voucher-toolbar-title">
+            <strong>采购流水凭证</strong>
+            <span className="stock-voucher-toolbar-desc">
+              {totalLogs > 1
+                ? `共 ${totalLogs} 条采购记录，${pages.length} 张凭证`
+                : '单条采购记录'}
+            </span>
+            <span className="stock-voucher-toolbar-desc">
+              打印方式：
+              {readPrintMode() === 'cell' ? '按格（1 格/页）' : '按张（3 格/页）'}
+              （本机设置，在订单凭证工具栏切换）
+            </span>
+          </div>
+          <Space>
+            <Button
+              type="primary"
+              icon={<PrinterOutlined />}
+              onClick={() => window.print()}
+            >
+              打印凭证
+            </Button>
+            <Button icon={<CloseOutlined />} onClick={onClose}>
+              关闭
+            </Button>
+          </Space>
         </div>
-        <Space>
-          <Button
-            type="primary"
-            icon={<PrinterOutlined />}
-            onClick={() => window.print()}
-          >
-            打印凭证
-          </Button>
-          <Button icon={<CloseOutlined />} onClick={onClose}>
-            关闭
-          </Button>
-        </Space>
       </div>
       <div className="stock-voucher-print">
         {pages.map((page, pageIndex) => {

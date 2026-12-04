@@ -54,12 +54,15 @@ const sample = {
 
 const voucherSample: OrderVoucherPageData = {
   orderNo: 'DD202608180001',
+  status: '已下单',
   storeName: sample.store.name,
   time: sample.order.time,
   itemCount: sample.items.reduce((sum, item) => sum + item.qty, 0),
   operator: '张店长',
+  orderRemark: sample.order.remark,
   logs: sample.items.map((item, index) => ({
     id: `sample-${index + 1}`,
+    productId: `sample-product-${index + 1}`,
     productName: item.productName,
     spec: item.spec,
     unit: item.unit,
