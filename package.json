@@ -17,7 +17,7 @@
     "pinyin-pro": "^3.29.4",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "react-router-dom": "^7.18.4",
+    "react-router-dom": "^7.18.7",
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
   "devDependencies": {
@@ -25,6 +25,6 @@
     "@types/react-dom": "^18.3.0",
     "@vitejs/plugin-react": "^6.1.1",
     "typescript": "^5.5.4",
-    "vite": "^8.3.2"
+    "vite": "^8.4.1"
   }
 }
